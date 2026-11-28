@@ -314,7 +314,13 @@ static void draw_nebula(ImDrawList* dl, int W, int H, float t) {
 
 static void splash_frame() {
     int W = g_sp.W, H = g_sp.H;
-    g_sp.t += 0.016f; // ~60 fps
+
+    // Real elapsed time — prevents animation drift at non-60hz rates
+    static ULONGLONG sp_prev_tick = 0;
+    ULONGLONG now_tick = GetTickCount64();
+    if (sp_prev_tick == 0) sp_prev_tick = now_tick;
+    g_sp.t += (float)(now_tick - sp_prev_tick) * 0.001f;
+    sp_prev_tick = now_tick;
 
     MSG msg{};
     while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -429,8 +435,9 @@ static void splash_frame() {
     }
 
     ImGui::SetCursorPos({20.f, (float)bar_y});
-    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4{0.72f,0.72f,0.78f,1.f});
-    ImGui::PushStyleColor(ImGuiCol_FrameBg,       ImVec4{0.10f,0.10f,0.12f,1.f});
+    // Solar blue accent progress bar — matches in-game menu accent #4A9FFF
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4{0.290f, 0.624f, 1.000f, 1.f});
+    ImGui::PushStyleColor(ImGuiCol_FrameBg,       ImVec4{0.07f, 0.07f, 0.09f, 1.f});
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.f);
     ImGui::ProgressBar(g_sp.progress, {(float)(W-40), 5.f}, "");
     ImGui::PopStyleVar();

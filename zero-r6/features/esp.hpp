@@ -58,7 +58,7 @@ namespace esp
     // ================================================================
     static void draw_box(ImDrawList* dl,
                           const actor_snapshot_t& snap,
-                          c_camera* cam,
+                          const c_camera& cam,
                           bool vis)
     {
         const auto& cfg = g_cfg.visuals;
@@ -84,7 +84,7 @@ namespace esp
         bool      ok[8] = {};
         int       valid = 0;
         for (int i = 0; i < 8; ++i) {
-            sc[i] = cam->get_screen_position(corners[i]);
+            sc[i] = cam.get_screen_position(corners[i]);
             ok[i] = (sc[i].x != 0.f || sc[i].y != 0.f);
             if (ok[i]) ++valid;
         }
@@ -120,7 +120,7 @@ namespace esp
     // ================================================================
     static void draw_skeleton(ImDrawList* dl,
                                const bone_array_t& bones,
-                               c_camera* cam,
+                               const c_camera& cam,
                                bool vis)
     {
         const auto& cfg = g_cfg.visuals;
@@ -150,8 +150,8 @@ namespace esp
             const vector3_t& wb = bones[e[1]].pos;
             if (wa.empty() || wb.empty()) continue;
 
-            vector2_t sa = cam->get_screen_position(wa);
-            vector2_t sb = cam->get_screen_position(wb);
+            vector2_t sa = cam.get_screen_position(wa);
+            vector2_t sb = cam.get_screen_position(wb);
             if ((sa.x == 0.f && sa.y == 0.f) || (sb.x == 0.f && sb.y == 0.f)) continue;
 
             dl->AddLine({ sa.x, sa.y }, { sb.x, sb.y }, c, 1.2f);
@@ -163,7 +163,7 @@ namespace esp
     // ================================================================
     static void draw_head_dot(ImDrawList* dl,
                                const bone_array_t& bones,
-                               c_camera* cam,
+                               const c_camera& cam,
                                bool vis)
     {
         const auto& cfg = g_cfg.visuals;
@@ -172,7 +172,7 @@ namespace esp
         const vector3_t& hw = bones[offsets::BONE_HEAD].pos;
         if (hw.empty()) return;
 
-        vector2_t hs = cam->get_screen_position(hw);
+        vector2_t hs = cam.get_screen_position(hw);
         if (hs.x == 0.f && hs.y == 0.f) return;
 
         ImU32 c   = col(vis ? cfg.head_col.vis : cfg.head_col.non_vis);
@@ -186,7 +186,7 @@ namespace esp
     // ================================================================
     static void draw_health_bar(ImDrawList* dl,
                                  const actor_snapshot_t& snap,
-                                 c_camera* cam)
+                                 const c_camera& cam)
     {
         const auto& cfg = g_cfg.visuals;
         if (!cfg.health_bar) return;
@@ -199,8 +199,8 @@ namespace esp
         vector3_t top_w    = o + vector3_t(mn.x, mn.y, mx.z);
         vector3_t bottom_w = o + vector3_t(mn.x, mn.y, mn.z);
 
-        vector2_t top_s    = cam->get_screen_position(top_w);
-        vector2_t bottom_s = cam->get_screen_position(bottom_w);
+        vector2_t top_s    = cam.get_screen_position(top_w);
+        vector2_t bottom_s = cam.get_screen_position(bottom_w);
 
         if ((top_s.x == 0.f && top_s.y == 0.f) ||
             (bottom_s.x == 0.f && bottom_s.y == 0.f)) return;
@@ -239,7 +239,7 @@ namespace esp
     // ================================================================
     static void draw_snapline(ImDrawList* dl,
                                const actor_snapshot_t& snap,
-                               c_camera* cam,
+                               const c_camera& cam,
                                bool vis,
                                float scr_w, float scr_h)
     {
@@ -247,7 +247,7 @@ namespace esp
         if (!cfg.snaplines) return;
 
         vector3_t feet_w = snap.pos + snap.bounds_min;
-        vector2_t feet_s = cam->get_screen_position(feet_w);
+        vector2_t feet_s = cam.get_screen_position(feet_w);
         if (feet_s.x == 0.f && feet_s.y == 0.f) return;
 
         ImU32 c = col(vis ? cfg.snap_col.vis : cfg.snap_col.non_vis);
@@ -259,7 +259,7 @@ namespace esp
     // ================================================================
     static void draw_labels(ImDrawList* dl,
                              const actor_snapshot_t& snap,
-                             c_camera* cam,
+                             const c_camera& cam,
                              const vector3_t& cam_pos,
                              c_actor* actor_ptr)
     {
@@ -270,7 +270,7 @@ namespace esp
         const vector3_t& mx = snap.bounds_max;
 
         vector3_t head_w = o + vector3_t(0.f, 0.f, mx.z + 0.15f);
-        vector2_t head_s = cam->get_screen_position(head_w);
+        vector2_t head_s = cam.get_screen_position(head_w);
         if (head_s.x == 0.f && head_s.y == 0.f) return;
 
         ImU32 tc = col(cfg.text_col);
@@ -299,7 +299,7 @@ namespace esp
     // ================================================================
     //  Gadget ESP
     // ================================================================
-    static void draw_gadgets(ImDrawList* dl, c_camera* cam)
+    static void draw_gadgets(ImDrawList* dl, const c_camera& cam)
     {
         const auto& cfg = g_cfg.gadgets;
         if (!cfg.enabled) return;
@@ -310,7 +310,7 @@ namespace esp
             gads = g_cache.gadgets;
         }
 
-        vector3_t cam_pos = cam->get_position();
+        vector3_t cam_pos = cam.get_position();
 
         auto get_gadget_cfg = [&](gadget_type_t t) -> const gadget_cfg_t& {
             switch (t) {
@@ -351,7 +351,7 @@ namespace esp
             float dist = cam_pos.distance(g.world);
             if (dist > gc.max_dist) continue;
 
-            vector2_t ss = cam->get_screen_position(g.world);
+            vector2_t ss = cam.get_screen_position(g.world);
             if (ss.x == 0.f && ss.y == 0.f) continue;
 
             ImU32 c = col(gc.col);
@@ -374,10 +374,10 @@ namespace esp
         const auto& cfg = g_cfg.visuals;
         if (!cfg.enabled) return;
 
-        c_camera* cam = g_cache.camera;
-        if (!cam) return;
+        const c_camera& cam = g_cache.camera;
+        if (!cam.valid()) return;
 
-        vector3_t cam_pos = cam->get_position();
+        vector3_t cam_pos = cam.get_position();
 
         // Snapshot actors under lock
         std::vector<actor_snapshot_t> actors;

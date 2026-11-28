@@ -228,7 +228,7 @@ static void probe_thread_fn() {
     set(1, step_status::RUNNING,
         OBF("scanning process list on target PC via DMA...").c_str());
     int wait_secs = 0;
-    while (!driver.attach_to_process(OBF("RainbowSix.exe").c_str())) {
+    while (!g_wiz.probe_done && !driver.attach_to_process(OBF("RainbowSix.exe").c_str())) {
         char buf[80];
         snprintf(buf, sizeof(buf),
             OBF("not found — waiting... (%ds)  start R6S on the target PC").c_str(),
@@ -236,6 +236,7 @@ static void probe_thread_fn() {
         set(1, step_status::RUNNING, buf);
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
+    if (g_wiz.probe_done) return;  // aborted by render thread
     g_wiz.pid = driver.process_id;
     {
         char buf[64];
@@ -247,10 +248,11 @@ static void probe_thread_fn() {
 
     // ---- Step 2: Module base ----
     set(2, step_status::RUNNING, OBF("resolving module base...").c_str());
-    while (!driver.get_module_base(OBF("RainbowSix.exe").c_str())) {
+    while (!g_wiz.probe_done && !driver.get_module_base(OBF("RainbowSix.exe").c_str())) {
         set(2, step_status::RUNNING, OBF("waiting for module to map...").c_str());
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
+    if (g_wiz.probe_done) return;  // aborted
     g_wiz.mod_base = driver.process_base;
     {
         char buf[80];
@@ -314,7 +316,13 @@ static void probe_thread_fn() {
 // ----------------------------------------------------------------
 static void wiz_frame() {
     int W = g_wiz.W, H = g_wiz.H;
-    g_wiz.t += 0.016f;
+
+    // Real elapsed time — accurate animation regardless of frame rate
+    static ULONGLONG wiz_prev_tick = 0;
+    ULONGLONG now_tick = GetTickCount64();
+    if (wiz_prev_tick == 0) wiz_prev_tick = now_tick;
+    g_wiz.t += (float)(now_tick - wiz_prev_tick) * 0.001f;
+    wiz_prev_tick = now_tick;
 
     MSG msg{};
     while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -419,15 +427,16 @@ static void wiz_frame() {
     ImGui::SetCursorPosX(20.f);
 
     if (g_wiz.load_enabled) {
-        // pulsing glow on button
-        float gpa = 0.18f + sinf(g_wiz.t*2.2f)*0.10f;
+        // pulsing solar-blue glow on button — #4A9FFF at low alpha
+        float gpa = 0.15f + sinf(g_wiz.t*2.2f)*0.09f;
         ImVec2 bmin = {20.f, (float)(H-50.f)};
         ImVec2 bmax = {(float)(W-20), (float)(H-14.f)};
-        dl->AddRectFilled(bmin, bmax, IM_COL32(140,140,165,(int)(gpa*120)), 6.f);
+        dl->AddRectFilled(bmin, bmax, IM_COL32(74,159,255,(int)(gpa*180)), 6.f);
 
-        ImGui::PushStyleColor(ImGuiCol_Button,        {0.18f,0.18f,0.22f,1.f});
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {0.26f,0.26f,0.30f,1.f});
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  {0.36f,0.36f,0.42f,1.f});
+        // Solar blue button: dark base, hover = accent glow, active = bright accent
+        ImGui::PushStyleColor(ImGuiCol_Button,        {0.059f,0.059f,0.118f,1.f});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {0.176f,0.424f,0.750f,1.f});
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  {0.290f,0.624f,1.000f,1.f});
         if (ImGui::Button(OBF("  LOAD — launch overlay  ").c_str(), {(float)(W-40), 32.f}))
             g_wiz.user_clicked_load = true;
         ImGui::PopStyleColor(3);
@@ -480,7 +489,16 @@ static void wiz_destroy() {
 // After return, driver is already attached, pid + mod_base valid.
 // If serial_ok, g_wiz.serial_port has the COM port to use.
 static bool run() {
-    // init steps
+    // Reset all state for this run
+    g_wiz.probe_done      = false;
+    g_wiz.user_clicked_load = false;
+    g_wiz.user_aborted    = false;
+    g_wiz.load_enabled    = false;
+    g_wiz.pid             = 0;
+    g_wiz.mod_base        = 0;
+    g_wiz.serial_port.clear();
+    g_wiz.serial_ok       = false;
+
     g_wiz.steps = {
         { OBF("FPGA device"),              "", step_status::PENDING },
         { OBF("Find RainbowSix.exe"),      "", step_status::PENDING },
@@ -490,8 +508,7 @@ static bool run() {
     };
 
     if (!wiz_create()) {
-        // no window — just run probe synchronously and return
-        g_wiz.probe_done = false;
+        // no window — run probe synchronously and return
         probe_thread_fn();
         return !g_wiz.user_aborted && g_wiz.load_enabled;
     }
@@ -499,20 +516,41 @@ static bool run() {
     // launch probe in background
     g_wiz.probe_thread = std::thread(probe_thread_fn);
 
-    // render loop — exits when user clicks LOAD or aborts
+    // render loop — exits when user clicks LOAD, aborts (ESC), or probe is done
     while (!g_wiz.user_clicked_load && !g_wiz.user_aborted) {
         wiz_frame();
-        // If FPGA step failed, wait a beat then let user abort
+
+        // If FPGA init failed there's nothing to wait for — let the user see
+        // the failure message then exit (they still need to press ESC or wait
+        // for the auto-abort below).
         if (g_wiz.steps[0].status == step_status::FAIL) {
-            // show failure for 3 seconds then allow ESC abort
-            Sleep(10);
+            // Show failure UI for 4 seconds, then auto-abort.
+            static DWORD fail_tick = 0;
+            if (!fail_tick) fail_tick = GetTickCount();
+            if (GetTickCount() - fail_tick > 4000) {
+                g_wiz.user_aborted = true;
+            }
         }
     }
 
-    // wait for thread if still running (e.g. user ESC'd mid-search)
+    // Signal infinite-wait loops inside the probe thread to exit, then wait
+    // for the thread to finish.  We already set probe_done=true above if the
+    // render loop exited normally; set it again here unconditionally so that
+    // any pending Sleep() in the thread wakes up and returns within ~1 second.
+    g_wiz.probe_done = true;
+
     if (g_wiz.probe_thread.joinable()) {
-        // detach — we don't want to block; driver shutdown happens in main
-        g_wiz.probe_thread.detach();
+        // Try to join with a 3-second timeout by spinning with tiny sleeps.
+        // std::thread has no timed join, so we poll a done-flag set at thread exit.
+        // The probe_done flag doubles as this signal (thread checks it before each loop).
+        // Worst case: sleep 3s then detach to avoid blocking main thread forever.
+        for (int i = 0; i < 300 && g_wiz.probe_thread.joinable(); ++i)
+            Sleep(10);
+
+        if (g_wiz.probe_thread.joinable())
+            g_wiz.probe_thread.detach();  // last resort — thread still spinning in driver call
+        else
+            g_wiz.probe_thread.join();
     }
 
     wiz_destroy();

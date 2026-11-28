@@ -13,29 +13,38 @@
 
 // ================================================================
 //  c_camera  —  wraps ref repo camera logic
+//
+//  IMPORTANT: camera is on the GAME (target) PC's memory — not local.
+//  game_addr stores the actual game-side virtual address obtained via
+//  DMA.  All reads use game_addr as the base, never `this`.
 // ================================================================
 class c_camera
 {
 public:
-    uint64_t get_instance() const { return reinterpret_cast<uint64_t>(this); }
+    uint64_t game_addr = 0;   // game-side VA, set by c_cache::update_camera()
 
     matrix4_t get_matrix() const {
-        return driver.read<matrix4_t>(get_instance() + offsets::CAM_MATRIX);
+        return driver.read<matrix4_t>(game_addr + offsets::CAM_MATRIX);
     }
 
     vector2_t get_resolution() const {
-        return driver.read<vector2_t>(get_instance() + offsets::CAM_RESOLUTION);
+        return driver.read<vector2_t>(game_addr + offsets::CAM_RESOLUTION);
     }
 
     vector3_t get_position() const {
-        return driver.read<vector3_t>(get_instance() + offsets::CAM_POSITION);
+        return driver.read<vector3_t>(game_addr + offsets::CAM_POSITION);
     }
+
+    bool valid() const { return decryption::valid_ptr(game_addr); }
 
     // Project world → screen; returns {0,0} if behind camera
     vector2_t get_screen_position(const vector3_t& wp) const
     {
         matrix4_t m   = get_matrix();
         vector2_t res = get_resolution();
+
+        // Guard against uninitialized / zero resolution
+        if (res.x < 1.f || res.y < 1.f) return { 0.f, 0.f };
 
         float cx = m.m[0]*wp.x + m.m[4]*wp.y + m.m[8] *wp.z + m.m[12];
         float cy = m.m[1]*wp.x + m.m[5]*wp.y + m.m[9] *wp.z + m.m[13];
@@ -82,8 +91,11 @@ public:
     // Public read-only snapshots (swapped atomically each frame)
     std::vector<actor_snapshot_t>  actors;
     std::vector<gadget_snapshot_t> gadgets;
-    c_camera*                       camera   = nullptr;
-    uint64_t                        cam_addr = 0;
+
+    // camera is a local object whose game_addr is updated each frame.
+    // Reads inside c_camera methods go via DMA using game_addr as base.
+    c_camera                        camera;        // local object — NOT a game-side ptr
+    uint64_t                        cam_addr = 0;  // game-side VA (mirrors camera.game_addr)
 
     // GameManager state
     uint64_t gm_addr  = 0;
@@ -171,12 +183,31 @@ inline bool c_cache::refresh_gamemanager() {
 }
 
 inline void c_cache::update_camera() {
-    if (!offsets::CAM_STATIC) return;
-    uint64_t ptr = driver.read<uint64_t>(driver.process_base + offsets::CAM_STATIC);
+    uint64_t ptr = 0;
+
+    if (offsets::CAM_STATIC_OFFSET) {
+        // Preferred path: direct static pointer found by sigscan
+        ptr = driver.read<uint64_t>(driver.process_base + offsets::CAM_STATIC_OFFSET);
+    }
+
+    if (!decryption::valid_ptr(ptr) && gm_valid) {
+        // Fallback: read camera ptr from GameManager chain.
+        // In R6S the ViewportManager sits at GM + 0x60 and the main camera is +0x0
+        // from the first active viewport.  Adjust if the offset drifts.
+        uint64_t vp_mgr = driver.read<uint64_t>(gm_addr + 0x60);
+        if (decryption::valid_ptr(vp_mgr)) {
+            uint64_t vp0 = driver.read<uint64_t>(vp_mgr + 0x0);
+            if (decryption::valid_ptr(vp0))
+                ptr = vp0;
+        }
+    }
+
     if (!decryption::valid_ptr(ptr)) return;
 
-    cam_addr = ptr;
-    camera   = reinterpret_cast<c_camera*>(ptr);
+    // Store the game-side address in both cam_addr and the local camera object.
+    // c_camera is a local struct — game_addr is the only address used for DMA reads.
+    cam_addr         = ptr;
+    camera.game_addr = ptr;
 }
 
 inline void c_cache::update_entities() {

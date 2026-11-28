@@ -153,12 +153,12 @@ public:
     // is closest to screen centre (crosshair), within FOV radius in pixels.
     // Returns -1 if none in range.
     int get_closest_bone_idx(const bone_array_t& bones,
-                              const class c_camera* cam,
+                              const c_camera& cam,
                               float fov_px,
                               float screen_cx, float screen_cy) const;
 
     // Convenience: same but reads bones internally (slower, only call once per frame)
-    int get_closest_bone_idx_read(const class c_camera* cam,
+    int get_closest_bone_idx_read(const c_camera& cam,
                                    float fov_px,
                                    float screen_cx, float screen_cy) const
     {
@@ -171,7 +171,7 @@ public:
 // Defined here (header-only) to avoid a separate .cpp
 inline int c_actor::get_closest_bone_idx(
     const bone_array_t& bones,
-    const c_camera*     cam,
+    const c_camera&     cam,
     float               fov_px,
     float               screen_cx,
     float               screen_cy) const
@@ -185,7 +185,7 @@ inline int c_actor::get_closest_bone_idx(
 
         // Forward-declare cam usage; full type is in cache.hpp
         // We call cam->get_screen_position below — cam must be complete here.
-        vector2_t sp = const_cast<c_camera*>(cam)->get_screen_position(wp);
+        vector2_t sp = cam.get_screen_position(wp);
         if (sp.x == 0.f && sp.y == 0.f) continue;
 
         float dx = sp.x - screen_cx;

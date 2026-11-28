@@ -86,11 +86,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
             driver.vmm_handle, driver.process_id,
             driver.process_base, SCAN_SIZE);
         if (sr.valid) {
+            // Apply discovered offsets to runtime variables
+            offsets::GAMEMANAGER_STATIC = sr.static_offset;
+            // decryption::g_xor_key and g_rol_bits already patched inside c_sigscan::run()
             char buf[128];
-            snprintf(buf, sizeof(buf), "xor=0x%llX  rol=%d", sr.xor_key, sr.rol_bits);
+            snprintf(buf, sizeof(buf),
+                "gm=0x%llX  xor=0x%llX  rol=%d",
+                sr.static_offset, sr.xor_key, sr.rol_bits);
             log(buf);
         } else {
-            log(OBF("sigscan failed — fallback offsets").c_str());
+            log(OBF("sigscan failed — using fallback gm=0x5000000").c_str());
         }
     }
 

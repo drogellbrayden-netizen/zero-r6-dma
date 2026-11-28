@@ -115,8 +115,8 @@ namespace aimbot
         bool key_down = (GetAsyncKeyState(cfg.aimkey) & 0x8000) != 0;
         if (!key_down) return;
 
-        c_camera* cam = g_cache.camera;
-        if (!cam) return;
+        const c_camera& cam = g_cache.camera;
+        if (!cam.valid()) return;
 
         const float cx = scr_w * 0.5f;
         const float cy = scr_h * 0.5f;
@@ -134,7 +134,7 @@ namespace aimbot
             actors = g_cache.actors;
         }
 
-        vector3_t cam_pos = cam->get_position();
+        vector3_t cam_pos = cam.get_position();
 
         float best_dist  = fov_px;
         vector2_t best_sp = {};
@@ -161,7 +161,7 @@ namespace aimbot
                 // Closest bone mode — iterate all bones
                 int idx = actor_ptr->get_closest_bone_idx(bones, cam, fov_px, cx, cy);
                 if (idx < 0) continue;
-                target_sp = cam->get_screen_position(bones[idx].pos);
+                target_sp = cam.get_screen_position(bones[idx].pos);
             } else {
                 // Fixed bone
                 int bidx = 0;
@@ -172,7 +172,7 @@ namespace aimbot
                 default: bidx = offsets::BONE_HEAD; break;
                 }
                 if (bones[bidx].pos.empty()) continue;
-                target_sp = cam->get_screen_position(bones[bidx].pos);
+                target_sp = cam.get_screen_position(bones[bidx].pos);
             }
 
             if (target_sp.x == 0.f && target_sp.y == 0.f) continue;

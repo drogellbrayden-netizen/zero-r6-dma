@@ -12,9 +12,11 @@
 namespace offsets
 {
     // ---- GameManager encrypted static ----
-    inline constexpr uint64_t GAMEMANAGER_STATIC = 0x5000000; // base + X = encrypted ptr
-    inline constexpr uint64_t GAMEMANAGER_XOR    = 0x0;       // updated by sigscan at runtime
-    inline constexpr int      GAMEMANAGER_ROL    = 0;         // updated by sigscan at runtime
+    // These are runtime variables patched by sigscan at startup — NOT constexpr.
+    // GAMEMANAGER_STATIC starts with a known-good fallback offset; sigscan overwrites it.
+    inline uint64_t GAMEMANAGER_STATIC = 0x5000000; // overwritten by sigscan if found
+    inline constexpr uint64_t GAMEMANAGER_XOR    = 0x0;  // legacy; decryption::g_xor_key used instead
+    inline constexpr int      GAMEMANAGER_ROL    = 0;    // legacy; decryption::g_rol_bits used instead
 
     // ---- GameManager internals ----
     inline constexpr uint64_t GM_ENTITY_LIST     = 0x1D0;
@@ -59,8 +61,10 @@ namespace offsets
     inline constexpr uint64_t CAM_RESOLUTION = 0x380;  // vector2_t  width/height
     inline constexpr uint64_t CAM_POSITION   = 0x340;  // vector3_t
 
-    // Static camera ptr offset from module base (found by sigscan at runtime)
-    inline constexpr uint64_t CAM_STATIC     = 0x0;    // placeholder — sigscan fills this
+    // Static camera ptr offset from module base.
+    // This is a runtime variable (not constexpr) because sigscan patches it in at startup.
+    // If sigscan doesn't find it, we fall back to reading the cam ptr from the GameManager chain.
+    inline uint64_t CAM_STATIC_OFFSET = 0x0;   // set by sigscan or manual CE trace at runtime
 
     // ---- Gadget ----
     // Gadget list hangs off the actor; each slot is GADGET_STRIDE bytes
