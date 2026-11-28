@@ -24,16 +24,27 @@ LRESULT CALLBACK c_overlay::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 // ================================================================
 //  find_game_window
+//  On a DMA second-PC the gaming process (RainbowSix.exe) lives on
+//  the target machine — it is NOT running here.  Instead we cover the
+//  DMA PC's own full primary monitor so the overlay fills the screen.
 // ================================================================
 bool c_overlay::find_game_window()
 {
-    game_window = FindWindowA("R6Game", nullptr);
+    // Desktop window covers the full virtual screen on the DMA PC.
+    // We use it only as a size reference for auto-resize tracking in run().
+    game_window = GetDesktopWindow();
     if (!game_window) return false;
 
-    if (!GetWindowRect(game_window, &rect)) return false;
-    width  = rect.right  - rect.left;
-    height = rect.bottom - rect.top;
-    return true;
+    // Primary monitor resolution
+    width  = GetSystemMetrics(SM_CXSCREEN);
+    height = GetSystemMetrics(SM_CYSCREEN);
+
+    rect.left   = 0;
+    rect.top    = 0;
+    rect.right  = width;
+    rect.bottom = height;
+
+    return (width > 0 && height > 0);
 }
 
 // ================================================================
@@ -61,7 +72,7 @@ bool c_overlay::find_or_create_overlay_window()
     wc.style         = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc   = wnd_proc;
     wc.hInstance     = GetModuleHandleA(nullptr);
-    wc.lpszClassName = "zero_r6_overlay";
+    wc.lpszClassName = "solar_overlay";
     RegisterClassExA(&wc);
 
     overlay_window = CreateWindowExA(
@@ -165,43 +176,114 @@ bool c_overlay::init_imgui()
 }
 
 // ================================================================
-//  apply_dark_theme  —  flat dark palette
+//  apply_dark_theme  —  solar black palette
+//  Matches the loader aesthetic: void-black bg, star-white text,
+//  silver-grey chrome, cool-blue accent glow on interactive elements.
 // ================================================================
 void c_overlay::apply_dark_theme()
 {
     ImGui::StyleColorsDark();
     ImGuiStyle& s = ImGui::GetStyle();
 
-    s.WindowRounding    = 4.f;
-    s.FrameRounding     = 3.f;
-    s.GrabRounding      = 3.f;
-    s.ScrollbarRounding = 3.f;
+    // --- Shape ---
+    s.WindowRounding    = 6.f;
+    s.ChildRounding     = 4.f;
+    s.FrameRounding     = 4.f;
+    s.GrabRounding      = 4.f;
+    s.PopupRounding     = 4.f;
+    s.ScrollbarRounding = 4.f;
+    s.TabRounding       = 4.f;
     s.WindowBorderSize  = 1.f;
     s.FrameBorderSize   = 0.f;
-    s.WindowPadding     = { 10.f, 10.f };
-    s.FramePadding      = { 6.f, 3.f };
-    s.ItemSpacing       = { 6.f, 4.f };
+    s.PopupBorderSize   = 1.f;
+
+    // --- Spacing ---
+    s.WindowPadding  = { 12.f, 10.f };
+    s.FramePadding   = {  7.f,  3.f };
+    s.ItemSpacing    = {  7.f,  5.f };
+    s.ItemInnerSpacing = { 5.f, 4.f };
+    s.IndentSpacing  = 18.f;
+    s.ScrollbarSize  = 10.f;
+    s.GrabMinSize    = 10.f;
+
+    // --- Palette ---
+    // void black   #03030A  → 0.012, 0.012, 0.039
+    // panel black  #090912  → 0.035, 0.035, 0.071
+    // element bg   #0F0F1E  → 0.059, 0.059, 0.118
+    // border       #1C1C2E  → 0.110, 0.110, 0.180
+    // text white   #E8EAF0  → 0.910, 0.918, 0.940
+    // text dim     #7E8299  → 0.494, 0.510, 0.600
+    // accent blue  #4A9FFF  → 0.290, 0.624, 1.000
+    // accent glow  #2D6CBF  → 0.176, 0.424, 0.750
 
     ImVec4* c = s.Colors;
-    c[ImGuiCol_WindowBg]         = { 0.08f, 0.08f, 0.09f, 0.95f };
-    c[ImGuiCol_Header]           = { 0.20f, 0.20f, 0.22f, 1.f   };
-    c[ImGuiCol_HeaderHovered]    = { 0.26f, 0.26f, 0.28f, 1.f   };
-    c[ImGuiCol_HeaderActive]     = { 0.14f, 0.14f, 0.16f, 1.f   };
-    c[ImGuiCol_Button]           = { 0.20f, 0.20f, 0.22f, 1.f   };
-    c[ImGuiCol_ButtonHovered]    = { 0.28f, 0.28f, 0.30f, 1.f   };
-    c[ImGuiCol_ButtonActive]     = { 0.14f, 0.14f, 0.16f, 1.f   };
-    c[ImGuiCol_FrameBg]          = { 0.14f, 0.14f, 0.16f, 1.f   };
-    c[ImGuiCol_FrameBgHovered]   = { 0.20f, 0.20f, 0.22f, 1.f   };
-    c[ImGuiCol_FrameBgActive]    = { 0.10f, 0.10f, 0.12f, 1.f   };
-    c[ImGuiCol_Tab]              = { 0.14f, 0.14f, 0.16f, 1.f   };
-    c[ImGuiCol_TabHovered]       = { 0.28f, 0.28f, 0.30f, 1.f   };
-    c[ImGuiCol_TabActive]        = { 0.20f, 0.20f, 0.22f, 1.f   };
-    c[ImGuiCol_TitleBg]          = { 0.06f, 0.06f, 0.07f, 1.f   };
-    c[ImGuiCol_TitleBgActive]    = { 0.08f, 0.08f, 0.09f, 1.f   };
-    c[ImGuiCol_CheckMark]        = { 0.50f, 0.80f, 0.50f, 1.f   };
-    c[ImGuiCol_SliderGrab]       = { 0.40f, 0.40f, 0.42f, 1.f   };
-    c[ImGuiCol_SliderGrabActive] = { 0.60f, 0.60f, 0.62f, 1.f   };
-    c[ImGuiCol_Separator]        = { 0.20f, 0.20f, 0.22f, 1.f   };
+
+    // Backgrounds
+    c[ImGuiCol_WindowBg]          = { 0.035f, 0.035f, 0.071f, 0.97f };
+    c[ImGuiCol_ChildBg]           = { 0.012f, 0.012f, 0.039f, 0.60f };
+    c[ImGuiCol_PopupBg]           = { 0.035f, 0.035f, 0.071f, 0.98f };
+
+    // Borders
+    c[ImGuiCol_Border]            = { 0.110f, 0.110f, 0.180f, 1.f   };
+    c[ImGuiCol_BorderShadow]      = { 0.000f, 0.000f, 0.000f, 0.f   };
+
+    // Frames
+    c[ImGuiCol_FrameBg]           = { 0.059f, 0.059f, 0.118f, 1.f   };
+    c[ImGuiCol_FrameBgHovered]    = { 0.090f, 0.090f, 0.160f, 1.f   };
+    c[ImGuiCol_FrameBgActive]     = { 0.040f, 0.040f, 0.090f, 1.f   };
+
+    // Title bar
+    c[ImGuiCol_TitleBg]           = { 0.012f, 0.012f, 0.039f, 1.f   };
+    c[ImGuiCol_TitleBgActive]     = { 0.020f, 0.020f, 0.055f, 1.f   };
+    c[ImGuiCol_TitleBgCollapsed]  = { 0.012f, 0.012f, 0.039f, 0.75f };
+
+    // Scrollbar
+    c[ImGuiCol_ScrollbarBg]       = { 0.012f, 0.012f, 0.039f, 1.f   };
+    c[ImGuiCol_ScrollbarGrab]     = { 0.110f, 0.110f, 0.180f, 1.f   };
+    c[ImGuiCol_ScrollbarGrabHovered] = { 0.176f, 0.424f, 0.750f, 1.f };
+    c[ImGuiCol_ScrollbarGrabActive]  = { 0.290f, 0.624f, 1.000f, 1.f };
+
+    // Check / radio
+    c[ImGuiCol_CheckMark]         = { 0.290f, 0.624f, 1.000f, 1.f   };
+
+    // Sliders
+    c[ImGuiCol_SliderGrab]        = { 0.176f, 0.424f, 0.750f, 1.f   };
+    c[ImGuiCol_SliderGrabActive]  = { 0.290f, 0.624f, 1.000f, 1.f   };
+
+    // Buttons
+    c[ImGuiCol_Button]            = { 0.059f, 0.059f, 0.118f, 1.f   };
+    c[ImGuiCol_ButtonHovered]     = { 0.176f, 0.424f, 0.750f, 1.f   };
+    c[ImGuiCol_ButtonActive]      = { 0.290f, 0.624f, 1.000f, 1.f   };
+
+    // Headers (collapsing, selectables)
+    c[ImGuiCol_Header]            = { 0.059f, 0.059f, 0.118f, 1.f   };
+    c[ImGuiCol_HeaderHovered]     = { 0.110f, 0.280f, 0.520f, 1.f   };
+    c[ImGuiCol_HeaderActive]      = { 0.176f, 0.424f, 0.750f, 1.f   };
+
+    // Separators
+    c[ImGuiCol_Separator]         = { 0.110f, 0.110f, 0.180f, 1.f   };
+    c[ImGuiCol_SeparatorHovered]  = { 0.176f, 0.424f, 0.750f, 1.f   };
+    c[ImGuiCol_SeparatorActive]   = { 0.290f, 0.624f, 1.000f, 1.f   };
+
+    // Resize grip
+    c[ImGuiCol_ResizeGrip]        = { 0.110f, 0.110f, 0.180f, 1.f   };
+    c[ImGuiCol_ResizeGripHovered] = { 0.176f, 0.424f, 0.750f, 1.f   };
+    c[ImGuiCol_ResizeGripActive]  = { 0.290f, 0.624f, 1.000f, 1.f   };
+
+    // Tabs
+    c[ImGuiCol_Tab]               = { 0.040f, 0.040f, 0.090f, 1.f   };
+    c[ImGuiCol_TabHovered]        = { 0.176f, 0.424f, 0.750f, 1.f   };
+    c[ImGuiCol_TabActive]         = { 0.059f, 0.059f, 0.118f, 1.f   };
+    c[ImGuiCol_TabUnfocused]      = { 0.025f, 0.025f, 0.055f, 1.f   };
+    c[ImGuiCol_TabUnfocusedActive]= { 0.040f, 0.040f, 0.090f, 1.f   };
+
+    // Text
+    c[ImGuiCol_Text]              = { 0.910f, 0.918f, 0.940f, 1.f   };
+    c[ImGuiCol_TextDisabled]      = { 0.494f, 0.510f, 0.600f, 1.f   };
+
+    // Nav highlight (keyboard focus)
+    c[ImGuiCol_NavHighlight]      = { 0.290f, 0.624f, 1.000f, 1.f   };
+    c[ImGuiCol_NavWindowingHighlight] = { 0.290f, 0.624f, 1.000f, 0.70f };
 }
 
 // ================================================================
@@ -232,18 +314,16 @@ bool c_overlay::run()
         }
         if (done) break;
 
-        // ---- Auto-resize if game window moved / resized ----
-        RECT cur{};
-        if (GetWindowRect(game_window, &cur)) {
-            int nw = cur.right - cur.left;
-            int nh = cur.bottom - cur.top;
-            if (nw != width || nh != height) {
-                width  = nw; height = nh;
-                SetWindowPos(overlay_window, nullptr,
-                             cur.left, cur.top, width, height,
-                             SWP_NOZORDER);
-                rebuild_render_target();
-            }
+        // ---- Auto-resize if DMA PC monitor resolution changes ----
+        // (rare, but handle gracefully — no game window to track on DMA PC)
+        int nw = GetSystemMetrics(SM_CXSCREEN);
+        int nh = GetSystemMetrics(SM_CYSCREEN);
+        if (nw > 0 && nh > 0 && (nw != width || nh != height)) {
+            width  = nw; height = nh;
+            SetWindowPos(overlay_window, nullptr,
+                         0, 0, width, height,
+                         SWP_NOZORDER);
+            rebuild_render_target();
         }
 
         // ---- INSERT: toggle menu + mouse input mode ----

@@ -240,7 +240,7 @@ namespace menu
                                  ImGuiCond_Once, { 0.5f, 0.5f });
         ImGui::SetNextWindowSize({ 520.f, 480.f }, ImGuiCond_Once);
 
-        ImGui::Begin("zero-r6", &g_open,
+        ImGui::Begin("solar", &g_open,
                      ImGuiWindowFlags_NoCollapse |
                      ImGuiWindowFlags_NoScrollbar);
 

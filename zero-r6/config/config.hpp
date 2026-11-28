@@ -3,6 +3,7 @@
 #include <array>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include "../dependencies/imgui/imgui.h"   // ImU32, IM_COL32
 
 // ----------------------------------------------------------------
 // color_t  —  RGBA [0,1] with ImGui roundtrip helpers
@@ -204,7 +205,7 @@ struct config_t {
     cfg_aimbot_t  aimbot;
     cfg_gadgets_t gadgets;
 
-    static constexpr const char* PATH = "zero_r6.json";
+    static constexpr const char* PATH = "solar_r6.json";
 
     bool save(const std::string& path = PATH) const {
         try {

@@ -1,0 +1,49 @@
+# ================================================================
+#  solar — .gitignore
+# ================================================================
+
+# Build output
+build/
+bin/
+out/
+cmake-build-*/
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.map
+
+# MSVC
+*.obj
+*.iobj
+*.pchi
+*.ipch
+.vs/
+*.suo
+*.user
+*.vc.db
+*.vc.VC.opendb
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+install_manifest.txt
+
+# Config file (user-local — do not share presets)
+solar_r6.json
+zero_r6.json
+
+# MemProcFS runtime DLLs (never commit — may contain license restrictions)
+vmm.dll
+leechcore.dll
+FTD3XX.dll
+leechcore_ft601_driver_win.dll
+
+# ImGui generated ini
+imgui.ini
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
