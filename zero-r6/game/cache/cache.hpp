@@ -1,0 +1,325 @@
+#pragma once
+#include <vector>
+#include <mutex>
+#include <atomic>
+#include <thread>
+#include <chrono>
+#include <cstdint>
+#include "../offsets.hpp"
+#include "../classes/actor.hpp"
+#include "../classes/gadget.hpp"
+#include "../../dependencies/math/math.hpp"
+#include "../../dependencies/memory/memory.hpp"
+
+// ================================================================
+//  c_camera  —  wraps ref repo camera logic
+// ================================================================
+class c_camera
+{
+public:
+    uint64_t get_instance() const { return reinterpret_cast<uint64_t>(this); }
+
+    matrix4_t get_matrix() const {
+        return driver.read<matrix4_t>(get_instance() + offsets::CAM_MATRIX);
+    }
+
+    vector2_t get_resolution() const {
+        return driver.read<vector2_t>(get_instance() + offsets::CAM_RESOLUTION);
+    }
+
+    vector3_t get_position() const {
+        return driver.read<vector3_t>(get_instance() + offsets::CAM_POSITION);
+    }
+
+    // Project world → screen; returns {0,0} if behind camera
+    vector2_t get_screen_position(const vector3_t& wp) const
+    {
+        matrix4_t m   = get_matrix();
+        vector2_t res = get_resolution();
+
+        float cx = m.m[0]*wp.x + m.m[4]*wp.y + m.m[8] *wp.z + m.m[12];
+        float cy = m.m[1]*wp.x + m.m[5]*wp.y + m.m[9] *wp.z + m.m[13];
+        float cw = m.m[3]*wp.x + m.m[7]*wp.y + m.m[11]*wp.z + m.m[15];
+
+        if (cw <= 0.01f) return { 0.f, 0.f };
+
+        float nx = cx / cw;
+        float ny = cy / cw;
+
+        return {
+            (nx + 1.f) * 0.5f * res.x,
+            (1.f - ny) * 0.5f * res.y
+        };
+    }
+};
+
+// ================================================================
+//  Cached entity snapshot (one frame)
+// ================================================================
+struct actor_snapshot_t {
+    uint64_t    addr    = 0;
+    vector3_t   pos     = {};
+    vector3_t   bounds_min = {};
+    vector3_t   bounds_max = {};
+    uint64_t    bitfield   = 0;
+    int         id         = 0;
+    float       health     = 100.f;
+    float       health_max = 100.f;
+    // bones read on demand by aimbot / skeleton draw
+};
+
+struct gadget_snapshot_t {
+    gadget_t    gadget;
+    uint64_t    owner_addr = 0;
+};
+
+// ================================================================
+//  c_cache  —  thread-safe, scatter-read entity + gadget walker
+// ================================================================
+class c_cache
+{
+public:
+    // Public read-only snapshots (swapped atomically each frame)
+    std::vector<actor_snapshot_t>  actors;
+    std::vector<gadget_snapshot_t> gadgets;
+    c_camera*                       camera   = nullptr;
+    uint64_t                        cam_addr = 0;
+
+    // GameManager state
+    uint64_t gm_addr  = 0;
+    bool     gm_valid = false;
+
+    // Mutex guards the actor/gadget vectors
+    mutable std::mutex mtx;
+
+    // ---- Lifecycle ----
+    void start(int hz = 60);  // launches background thread
+    void stop();
+
+private:
+    std::atomic<bool> m_running{ false };
+    std::thread       m_thread;
+
+    void loop(int hz);
+
+    // ---- GameManager ----
+    bool refresh_gamemanager();
+    uint64_t read_decrypt_gm() const;
+
+    // ---- Entity walker ----
+    void update_entities();
+    void update_gadgets_for(const actor_snapshot_t& snap,
+                             std::vector<gadget_snapshot_t>& out);
+
+    // ---- Camera ----
+    void update_camera();
+};
+
+// ================================================================
+//  IMPLEMENTATION
+// ================================================================
+
+inline void c_cache::start(int hz) {
+    m_running = true;
+    m_thread  = std::thread(&c_cache::loop, this, hz);
+}
+
+inline void c_cache::stop() {
+    m_running = false;
+    if (m_thread.joinable()) m_thread.join();
+}
+
+inline void c_cache::loop(int hz) {
+    using clk = std::chrono::steady_clock;
+    const auto period = std::chrono::microseconds(1'000'000 / hz);
+
+    // Initial GameManager discovery
+    refresh_gamemanager();
+
+    while (m_running) {
+        auto t0 = clk::now();
+
+        // Re-check GameManager every second in case of reload
+        static auto gm_last = clk::now();
+        if (clk::now() - gm_last > std::chrono::seconds(1)) {
+            refresh_gamemanager();
+            gm_last = clk::now();
+        }
+
+        if (gm_valid) {
+            update_camera();
+            update_entities();
+        }
+
+        auto elapsed = clk::now() - t0;
+        if (elapsed < period)
+            std::this_thread::sleep_for(period - elapsed);
+    }
+}
+
+inline uint64_t c_cache::read_decrypt_gm() const {
+    uint64_t enc = driver.read<uint64_t>(driver.process_base + offsets::GAMEMANAGER_STATIC);
+    if (!enc) return 0;
+    return decryption::decrypt_auto(enc);
+}
+
+inline bool c_cache::refresh_gamemanager() {
+    uint64_t addr = read_decrypt_gm();
+    gm_valid = decryption::valid_ptr(addr);
+    gm_addr  = gm_valid ? addr : 0;
+    return gm_valid;
+}
+
+inline void c_cache::update_camera() {
+    if (!offsets::CAM_STATIC) return;
+    uint64_t ptr = driver.read<uint64_t>(driver.process_base + offsets::CAM_STATIC);
+    if (!decryption::valid_ptr(ptr)) return;
+
+    cam_addr = ptr;
+    camera   = reinterpret_cast<c_camera*>(ptr);
+}
+
+inline void c_cache::update_entities() {
+    // ---- Layer 1: entity list ptr + count ----
+    auto scatter = driver.create_scatter_handle();
+    if (!scatter) return;
+
+    uint64_t list_ptr  = 0;
+    int32_t  ent_count = 0;
+
+    VMMDLL_Scatter_PrepareEx(scatter, gm_addr + offsets::GM_ENTITY_LIST,
+                             sizeof(uint64_t), reinterpret_cast<PBYTE>(&list_ptr), nullptr);
+    VMMDLL_Scatter_PrepareEx(scatter, gm_addr + offsets::GM_ENTITY_COUNT,
+                             sizeof(int32_t),  reinterpret_cast<PBYTE>(&ent_count), nullptr);
+
+    driver.execute_scatter_read(scatter);
+    driver.close_scatter_handle(scatter);
+
+    if (!decryption::valid_ptr(list_ptr) || ent_count <= 0 || ent_count > 100)
+        return;
+
+    // ---- Layer 2: entity pointers ----
+    std::vector<uint64_t> ptrs(ent_count, 0);
+    scatter = driver.create_scatter_handle();
+    if (!scatter) return;
+
+    for (int i = 0; i < ent_count; ++i) {
+        VMMDLL_Scatter_PrepareEx(scatter,
+                                 list_ptr + static_cast<uint64_t>(i) * offsets::ENTITY_STRIDE,
+                                 sizeof(uint64_t),
+                                 reinterpret_cast<PBYTE>(&ptrs[i]), nullptr);
+    }
+    driver.execute_scatter_read(scatter);
+    driver.close_scatter_handle(scatter);
+
+    // ---- Layer 3: actor fields (position, bounds, bitfield, id, health) ----
+    // Build snapshot buffers
+    struct raw_t {
+        vector3_t pos       = {};
+        vector3_t bmin      = {};
+        vector3_t bmax      = {};
+        uint64_t  bitfield  = 0;
+        int32_t   id        = 0;
+        float     hp        = 0.f;
+        float     hp_max    = 0.f;
+    };
+    std::vector<raw_t> raws(ent_count);
+
+    scatter = driver.create_scatter_handle();
+    if (!scatter) return;
+
+    for (int i = 0; i < ent_count; ++i) {
+        uint64_t a = ptrs[i];
+        if (!decryption::valid_ptr(a)) continue;
+        VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_POSITION,
+                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&raws[i].pos),    nullptr);
+        VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_BOUNDS_MIN,
+                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&raws[i].bmin),   nullptr);
+        VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_BOUNDS_MAX,
+                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&raws[i].bmax),   nullptr);
+        VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_BITFIELD,
+                                 sizeof(uint64_t),  reinterpret_cast<PBYTE>(&raws[i].bitfield),nullptr);
+        VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_ID,
+                                 sizeof(int32_t),   reinterpret_cast<PBYTE>(&raws[i].id),      nullptr);
+        VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_HEALTH_CUR,
+                                 sizeof(float),     reinterpret_cast<PBYTE>(&raws[i].hp),      nullptr);
+        VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_HEALTH_MAX,
+                                 sizeof(float),     reinterpret_cast<PBYTE>(&raws[i].hp_max),  nullptr);
+    }
+    driver.execute_scatter_read(scatter);
+    driver.close_scatter_handle(scatter);
+
+    // ---- Build snapshots + gadgets ----
+    std::vector<actor_snapshot_t>  new_actors;
+    std::vector<gadget_snapshot_t> new_gadgets;
+    new_actors.reserve(ent_count);
+
+    for (int i = 0; i < ent_count; ++i) {
+        uint64_t a = ptrs[i];
+        if (!decryption::valid_ptr(a)) continue;
+
+        const raw_t& r = raws[i];
+        // Player filter (mirrors ref repo)
+        if (r.id <= 0 || r.id >= 1000) continue;
+
+        actor_snapshot_t snap{};
+        snap.addr       = a;
+        snap.pos        = r.pos;
+        snap.bounds_min = r.bmin;
+        snap.bounds_max = r.bmax;
+        snap.bitfield   = r.bitfield;
+        snap.id         = r.id;
+        snap.health     = r.hp;
+        snap.health_max = r.hp_max > 0.f ? r.hp_max : 100.f;
+
+        new_actors.push_back(snap);
+        update_gadgets_for(snap, new_gadgets);
+    }
+
+    std::lock_guard<std::mutex> lk(mtx);
+    actors  = std::move(new_actors);
+    gadgets = std::move(new_gadgets);
+}
+
+inline void c_cache::update_gadgets_for(const actor_snapshot_t& snap,
+                                         std::vector<gadget_snapshot_t>& out)
+{
+    uint64_t list_ptr  = driver.read<uint64_t>(snap.addr + offsets::ACTOR_GADGET_LIST);
+    int32_t  gad_count = driver.read<int32_t> (snap.addr + offsets::ACTOR_GADGET_COUNT);
+
+    if (!decryption::valid_ptr(list_ptr) || gad_count <= 0 || gad_count > 16)
+        return;
+
+    auto scatter = driver.create_scatter_handle();
+    if (!scatter) return;
+
+    struct raw_gad_t {
+        int32_t   type   = 0;
+        vector3_t pos    = {};
+        bool      active = false;
+    };
+    std::vector<raw_gad_t> rgs(gad_count);
+
+    for (int i = 0; i < gad_count; ++i) {
+        uint64_t ga = list_ptr + static_cast<uint64_t>(i) * offsets::GADGET_STRIDE;
+        VMMDLL_Scatter_PrepareEx(scatter, ga + offsets::GADGET_TYPE_OFFSET,
+                                 sizeof(int32_t),   reinterpret_cast<PBYTE>(&rgs[i].type),   nullptr);
+        VMMDLL_Scatter_PrepareEx(scatter, ga + offsets::GADGET_POS_OFFSET,
+                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&rgs[i].pos),    nullptr);
+        VMMDLL_Scatter_PrepareEx(scatter, ga + offsets::GADGET_ACTIVE_OFFSET,
+                                 sizeof(bool),      reinterpret_cast<PBYTE>(&rgs[i].active), nullptr);
+    }
+    driver.execute_scatter_read(scatter);
+    driver.close_scatter_handle(scatter);
+
+    for (int i = 0; i < gad_count; ++i) {
+        gadget_t g{};
+        g.type   = static_cast<gadget_type_t>(rgs[i].type);
+        g.world  = rgs[i].pos;
+        g.active = rgs[i].active;
+        if (g.valid())
+            out.push_back({ g, snap.addr });
+    }
+}
+
+inline c_cache g_cache;
