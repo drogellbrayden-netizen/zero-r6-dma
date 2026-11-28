@@ -17,34 +17,54 @@
 //  IMPORTANT: camera is on the GAME (target) PC's memory — not local.
 //  game_addr stores the actual game-side virtual address obtained via
 //  DMA.  All reads use game_addr as the base, never `this`.
+//
+//  PERFORMANCE: matrix and resolution are cached each update cycle via
+//  refresh_frame_cache().  get_screen_position() uses only the cached
+//  values — no DMA reads in the render thread.
 // ================================================================
 class c_camera
 {
 public:
-    uint64_t game_addr = 0;   // game-side VA, set by c_cache::update_camera()
+    uint64_t  game_addr = 0;   // game-side VA, set by c_cache::update_camera()
 
-    matrix4_t get_matrix() const {
-        return driver.read<matrix4_t>(game_addr + offsets::CAM_MATRIX);
-    }
-
-    vector2_t get_resolution() const {
-        return driver.read<vector2_t>(game_addr + offsets::CAM_RESOLUTION);
-    }
-
-    vector3_t get_position() const {
-        return driver.read<vector3_t>(game_addr + offsets::CAM_POSITION);
-    }
+    // Per-frame cached values populated by refresh_frame_cache().
+    // Render thread reads these; cache thread writes them under mtx.
+    matrix4_t cached_matrix     = {};
+    vector2_t cached_resolution = {};
+    vector3_t cached_position   = {};
+    bool      frame_cache_valid = false;
 
     bool valid() const { return decryption::valid_ptr(game_addr); }
 
-    // Project world → screen; returns {0,0} if behind camera
+    // Called by c_cache::update_camera() each update cycle to pull
+    // matrix/resolution/position in one scatter pass.
+    void refresh_frame_cache()
+    {
+        if (!valid()) { frame_cache_valid = false; return; }
+
+        // Read matrix, resolution, position from game memory
+        cached_matrix     = driver.read<matrix4_t>(game_addr + offsets::CAM_MATRIX);
+        cached_resolution = driver.read<vector2_t>(game_addr + offsets::CAM_RESOLUTION);
+        cached_position   = driver.read<vector3_t>(game_addr + offsets::CAM_POSITION);
+
+        frame_cache_valid = (cached_resolution.x >= 1.f && cached_resolution.y >= 1.f);
+    }
+
+    // Legacy DMA accessors — still available but prefer cached versions in render path.
+    matrix4_t get_matrix()     const { return driver.read<matrix4_t>(game_addr + offsets::CAM_MATRIX); }
+    vector2_t get_resolution() const { return driver.read<vector2_t>(game_addr + offsets::CAM_RESOLUTION); }
+
+    // Returns cached position (no DMA in render thread).
+    vector3_t get_position() const { return cached_position; }
+
+    // Project world → screen using CACHED matrix/resolution.
+    // Returns {0,0} if behind camera or cache not valid.
     vector2_t get_screen_position(const vector3_t& wp) const
     {
-        matrix4_t m   = get_matrix();
-        vector2_t res = get_resolution();
+        if (!frame_cache_valid) return { 0.f, 0.f };
 
-        // Guard against uninitialized / zero resolution
-        if (res.x < 1.f || res.y < 1.f) return { 0.f, 0.f };
+        const matrix4_t& m   = cached_matrix;
+        const vector2_t& res = cached_resolution;
 
         float cx = m.m[0]*wp.x + m.m[4]*wp.y + m.m[8] *wp.z + m.m[12];
         float cy = m.m[1]*wp.x + m.m[5]*wp.y + m.m[9] *wp.z + m.m[13];
@@ -66,15 +86,17 @@ public:
 //  Cached entity snapshot (one frame)
 // ================================================================
 struct actor_snapshot_t {
-    uint64_t    addr    = 0;
-    vector3_t   pos     = {};
-    vector3_t   bounds_min = {};
-    vector3_t   bounds_max = {};
-    uint64_t    bitfield   = 0;
-    int         id         = 0;
-    float       health     = 100.f;
-    float       health_max = 100.f;
-    // bones read on demand by aimbot / skeleton draw
+    uint64_t     addr       = 0;
+    vector3_t    pos        = {};
+    vector3_t    bounds_min = {};
+    vector3_t    bounds_max = {};
+    uint64_t     bitfield   = 0;
+    int          id         = 0;
+    float        health     = 100.f;
+    float        health_max = 100.f;
+    // Bones cached by background thread each update cycle.
+    // Render thread and aimbot use these — no extra DMA read per frame.
+    bone_array_t bones      = {};
 };
 
 struct gadget_snapshot_t {
@@ -208,6 +230,10 @@ inline void c_cache::update_camera() {
     // c_camera is a local struct — game_addr is the only address used for DMA reads.
     cam_addr         = ptr;
     camera.game_addr = ptr;
+
+    // Pull matrix/resolution/position into the per-frame cache.
+    // Render thread uses these cached values — zero DMA in render path.
+    camera.refresh_frame_cache();
 }
 
 inline void c_cache::update_entities() {
@@ -302,6 +328,24 @@ inline void c_cache::update_entities() {
         snap.id         = r.id;
         snap.health     = r.hp;
         snap.health_max = r.hp_max > 0.f ? r.hp_max : 100.f;
+
+        // Cache bones in background thread — render/aimbot use snap.bones.
+        // This eliminates duplicate DMA round-trips per actor per frame.
+        {
+            uint64_t bone_base = a + offsets::ACTOR_BONE_BASE;
+            auto bsc = driver.create_scatter_handle();
+            if (bsc) {
+                for (int bi = 0; bi < offsets::BONE_COUNT; ++bi) {
+                    uint64_t baddr = bone_base
+                                   + static_cast<uint64_t>(bi) * offsets::BONE_NODE_STRIDE
+                                   + offsets::BONE_POS_OFFSET;
+                    VMMDLL_Scatter_PrepareEx(bsc, baddr, sizeof(vector3_t),
+                        reinterpret_cast<PBYTE>(&snap.bones[bi].pos), nullptr);
+                }
+                driver.execute_scatter_read(bsc);
+                driver.close_scatter_handle(bsc);
+            }
+        }
 
         new_actors.push_back(snap);
         update_gadgets_for(snap, new_gadgets);

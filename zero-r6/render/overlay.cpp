@@ -326,20 +326,29 @@ bool c_overlay::run()
             rebuild_render_target();
         }
 
-        // ---- INSERT: toggle menu + mouse input mode ----
-        static bool insert_prev = false;
+        // ---- INSERT: toggle menu ----
+        static bool insert_prev  = false;
         bool insert_now = (GetAsyncKeyState(VK_INSERT) & 0x8000) != 0;
-        if (insert_now && !insert_prev) {
+        if (insert_now && !insert_prev)
             menu::toggle();
-            // Allow mouse input when menu is open
-            LONG_PTR style = GetWindowLongPtrA(overlay_window, GWL_EXSTYLE);
-            if (menu::g_open)
-                style &= ~WS_EX_TRANSPARENT;
-            else
-                style |= WS_EX_TRANSPARENT;
-            SetWindowLongPtrA(overlay_window, GWL_EXSTYLE, style);
-        }
         insert_prev = insert_now;
+
+        // ---- Sync WS_EX_TRANSPARENT to menu open state every frame ----
+        // The menu can close via its own X button (p_open flag), so we
+        // cannot rely only on the INSERT edge — sync the style each frame.
+        {
+            static bool transparent_state = true;  // start click-through
+            bool want_transparent = !menu::g_open;
+            if (want_transparent != transparent_state) {
+                LONG_PTR style = GetWindowLongPtrA(overlay_window, GWL_EXSTYLE);
+                if (want_transparent)
+                    style |= WS_EX_TRANSPARENT;
+                else
+                    style &= ~WS_EX_TRANSPARENT;
+                SetWindowLongPtrA(overlay_window, GWL_EXSTYLE, style);
+                transparent_state = want_transparent;
+            }
+        }
 
         // ---- ImGui frame ----
         ImGui_ImplDX11_NewFrame();

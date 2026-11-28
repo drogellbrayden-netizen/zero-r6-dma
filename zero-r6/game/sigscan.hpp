@@ -233,7 +233,15 @@ inline scan_result_t c_sigscan::run(
     VMMDLL_MemReadEx(vmm, pid, xor_key_va, reinterpret_cast<PBYTE>(&xor_key),
                      8, &br, VMMDLL_FLAG_NOCACHE);
 
-    if (xor_key == 0 || rol_bits == 0) return result;
+    // xor_key == 0 is definitely bad (means no encryption or bad read).
+    // rol_bits == 0 is VALID — ROL 0 is a no-op, some builds skip rotation.
+    // We only reject zero xor_key.
+    if (xor_key == 0) return result;
+
+    // Sanity: static pointer VA must be above module_base and within
+    // a plausible range (not some garbage rip-relative resolve).
+    if (static_ptr_va <= module_base || static_ptr_va - module_base > 0x0FFFFFFF)
+        return result;
 
     result.static_offset = static_ptr_va - module_base;
     result.xor_key       = xor_key;

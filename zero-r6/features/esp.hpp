@@ -276,23 +276,28 @@ namespace esp
         ImU32 tc = col(cfg.text_col);
         float y  = head_s.y - 2.f;
 
+        // Use configured font size; ImGui default font is baked at 13px.
+        // For sizes other than 13 we pass ImGui::GetFont() with an explicit size override.
+        ImFont* fnt = ImGui::GetFont();
+        float   fsz = std::max(8.f, cfg.text_size);
+
         if (cfg.op_name) {
             std::string name = actor_ptr->get_op_name();
-            dl->AddText({ head_s.x, y - cfg.text_size }, tc, name.c_str());
-            y -= cfg.text_size + 2.f;
+            dl->AddText(fnt, fsz, { head_s.x, y - fsz }, tc, name.c_str());
+            y -= fsz + 2.f;
         }
 
         if (cfg.distance) {
             float dist = cam_pos.distance(snap.pos);
             char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", dist);
-            dl->AddText({ head_s.x, y - cfg.text_size }, IM_COL32(200, 200, 200, 220), buf);
-            y -= cfg.text_size + 2.f;
+            dl->AddText(fnt, fsz, { head_s.x, y - fsz }, IM_COL32(200, 200, 200, 220), buf);
+            y -= fsz + 2.f;
         }
 
         if (cfg.weapon_name) {
             std::string wname = actor_ptr->get_weapon_name();
             if (!wname.empty())
-                dl->AddText({ head_s.x, y - cfg.text_size }, IM_COL32(180, 220, 255, 200), wname.c_str());
+                dl->AddText(fnt, fsz, { head_s.x, y - fsz }, IM_COL32(180, 220, 255, 200), wname.c_str());
         }
     }
 
@@ -415,15 +420,18 @@ namespace esp
 
             if (ex < MIN_EXTENT || ey < MIN_EXTENT || ez < MIN_EXTENT) continue;
             if (ex > 3.f || ey > 3.f || ez > 3.f) continue;
-            if (vol <= 1.f || vol == 8.f) continue;
+            // vol == 8.f catches the 2×2×2 m default cube (uninitialized bounds).
+            // Use epsilon comparison — exact float equality is unreliable.
+            if (vol <= 1.f || std::abs(vol - 8.f) < 0.05f) continue;
 
             bool vis = is_visible(snap);
 
             // Actor pointer for name/weapon reads
             c_actor* actor_ptr = reinterpret_cast<c_actor*>(snap.addr);
 
-            // Read bones once per actor (skeleton + head + aimbot share this)
-            bone_array_t bones = actor_ptr->read_bones();
+            // Use pre-cached bones from background update thread.
+            // No DMA read in render path — bones already in snap.
+            const bone_array_t& bones = snap.bones;
 
             draw_box       (dl, snap, cam, vis);
             draw_skeleton  (dl, bones, cam, vis);

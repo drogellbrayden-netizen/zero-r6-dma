@@ -111,9 +111,23 @@ namespace aimbot
         if (!cfg.enabled) return;
         if (g_serial == INVALID_HANDLE_VALUE) return;
 
-        // Aimkey check
+        // Aimkey check — hold mode or toggle mode
+        static bool toggle_state = false;
+        static bool toggle_prev  = false;
         bool key_down = (GetAsyncKeyState(cfg.aimkey) & 0x8000) != 0;
-        if (!key_down) return;
+
+        bool aim_active;
+        if (cfg.toggle_mode) {
+            // Edge: flip toggle on press
+            if (key_down && !toggle_prev) toggle_state = !toggle_state;
+            toggle_prev = key_down;
+            aim_active  = toggle_state;
+        } else {
+            toggle_state = false;   // reset if user switches mode mid-session
+            aim_active   = key_down;
+        }
+
+        if (!aim_active) return;
 
         const c_camera& cam = g_cache.camera;
         if (!cam.valid()) return;
@@ -152,7 +166,8 @@ namespace aimbot
             }
 
             c_actor* actor_ptr = reinterpret_cast<c_actor*>(snap.addr);
-            bone_array_t bones = actor_ptr->read_bones();
+            // Use pre-cached bones from background thread — no extra DMA read.
+            const bone_array_t& bones = snap.bones;
 
             // Pick target bone(s) based on bone_mode
             vector2_t target_sp = {};
