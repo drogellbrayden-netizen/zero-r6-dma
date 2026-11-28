@@ -123,6 +123,12 @@ public:
     uint64_t gm_addr  = 0;
     bool     gm_valid = false;
 
+    // Lightweight perf stats — written by cache thread, read by render thread.
+    // Atomics are safe to read without locking.
+    std::atomic<int>   stat_player_count{ 0 };   // last seen live enemy count
+    std::atomic<int>   stat_tick_us{ 0 };         // last full tick time (microseconds)
+    std::atomic<bool>  stat_gm_alive{ false };    // GameManager reachable
+
     // Mutex guards the actor/gadget vectors
     mutable std::mutex mtx;
 
@@ -183,6 +189,26 @@ inline void c_cache::loop(int hz) {
         if (gm_valid) {
             update_camera();
             update_entities();
+        }
+
+        // ---- Perf stats (atomic, no lock needed) ----
+        {
+            auto tick_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                               clk::now() - t0).count();
+            stat_tick_us     = static_cast<int>(tick_us);
+            stat_gm_alive    = gm_valid;
+
+            // Count live enemy actors from last snapshot
+            std::lock_guard<std::mutex> lk(mtx);
+            int live = 0;
+            for (auto& a : actors) {
+                uint8_t b3 = (a.bitfield >> 24) & 0xFF;
+                uint8_t b4 = (a.bitfield >> 32) & 0xFF;
+                bool dead = (b3 == 0xFA) || (b4 == 0x80);
+                bool local= (b4 == 0x02);
+                if (!dead && !local) ++live;
+            }
+            stat_player_count = live;
         }
 
         auto elapsed = clk::now() - t0;
@@ -329,31 +355,45 @@ inline void c_cache::update_entities() {
         snap.health     = r.hp;
         snap.health_max = r.hp_max > 0.f ? r.hp_max : 100.f;
 
-        // Cache bones in background thread — render/aimbot use snap.bones.
-        // This eliminates duplicate DMA round-trips per actor per frame.
-        {
-            uint64_t bone_base = a + offsets::ACTOR_BONE_BASE;
-            auto bsc = driver.create_scatter_handle();
-            if (bsc) {
+        new_actors.push_back(snap);
+    }
+
+    // ---- Bone batch scatter: ALL actors in one round-trip ----
+    // One scatter handle covers every bone of every actor — far cheaper than
+    // N separate handles (N = player count, usually 4-9).
+    if (!new_actors.empty()) {
+        auto bone_scatter = driver.create_scatter_handle();
+        if (bone_scatter) {
+            for (auto& s : new_actors) {
+                uint64_t bone_base = s.addr + offsets::ACTOR_BONE_BASE;
                 for (int bi = 0; bi < offsets::BONE_COUNT; ++bi) {
                     uint64_t baddr = bone_base
                                    + static_cast<uint64_t>(bi) * offsets::BONE_NODE_STRIDE
                                    + offsets::BONE_POS_OFFSET;
-                    VMMDLL_Scatter_PrepareEx(bsc, baddr, sizeof(vector3_t),
-                        reinterpret_cast<PBYTE>(&snap.bones[bi].pos), nullptr);
+                    VMMDLL_Scatter_PrepareEx(bone_scatter, baddr, sizeof(vector3_t),
+                        reinterpret_cast<PBYTE>(&s.bones[bi].pos), nullptr);
                 }
-                driver.execute_scatter_read(bsc);
-                driver.close_scatter_handle(bsc);
             }
+            driver.execute_scatter_read(bone_scatter);
+            driver.close_scatter_handle(bone_scatter);
         }
+    }
 
-        new_actors.push_back(snap);
-        update_gadgets_for(snap, new_gadgets);
+    // ---- Gadget update: throttled to ~10 Hz (every 6th tick at 60 Hz) ----
+    // Gadgets are static once placed; reading them every frame wastes DMA budget.
+    // On off-ticks we simply skip — the previous gadget snapshot stays in `gadgets`.
+    static int gadget_tick = 0;
+    const bool update_gads = (++gadget_tick >= 6);
+    if (update_gads) {
+        gadget_tick = 0;
+        for (const auto& s : new_actors)
+            update_gadgets_for(s, new_gadgets);
     }
 
     std::lock_guard<std::mutex> lk(mtx);
-    actors  = std::move(new_actors);
-    gadgets = std::move(new_gadgets);
+    actors = std::move(new_actors);
+    if (update_gads)
+        gadgets = std::move(new_gadgets);
 }
 
 inline void c_cache::update_gadgets_for(const actor_snapshot_t& snap,

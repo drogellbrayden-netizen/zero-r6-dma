@@ -152,19 +152,14 @@ public:
     // Returns the bone index (0..BONE_COUNT-1) whose screen projection
     // is closest to screen centre (crosshair), within FOV radius in pixels.
     // Returns -1 if none in range.
-    int get_closest_bone_idx(const bone_array_t& bones,
-                              const c_camera& cam,
-                              float fov_px,
-                              float screen_cx, float screen_cy) const;
-
-    // Convenience: same but reads bones internally (slower, only call once per frame)
-    int get_closest_bone_idx_read(const c_camera& cam,
-                                   float fov_px,
-                                   float screen_cx, float screen_cy) const
-    {
-        bone_array_t b = read_bones();
-        return get_closest_bone_idx(b, cam, fov_px, screen_cx, screen_cy);
-    }
+    // ---- Closest bone search (pure computation — static, no `this`) ----
+    // Returns bone index closest to screen centre within fov_px radius, or -1 if none.
+    // Static so callers never need to construct or cast a c_actor* just to call it.
+    static int get_closest_bone_idx(const bone_array_t& bones,
+                                     const c_camera&     cam,
+                                     float               fov_px,
+                                     float               screen_cx,
+                                     float               screen_cy);
 };
 
 // ---- get_closest_bone_idx implementation ----
@@ -174,7 +169,7 @@ inline int c_actor::get_closest_bone_idx(
     const c_camera&     cam,
     float               fov_px,
     float               screen_cx,
-    float               screen_cy) const
+    float               screen_cy)
 {
     float best_dist = fov_px;  // threshold = FOV radius in pixels
     int   best_idx  = -1;
@@ -183,8 +178,6 @@ inline int c_actor::get_closest_bone_idx(
         const vector3_t& wp = bones[i].pos;
         if (wp.x == 0.f && wp.y == 0.f && wp.z == 0.f) continue;
 
-        // Forward-declare cam usage; full type is in cache.hpp
-        // We call cam->get_screen_position below — cam must be complete here.
         vector2_t sp = cam.get_screen_position(wp);
         if (sp.x == 0.f && sp.y == 0.f) continue;
 

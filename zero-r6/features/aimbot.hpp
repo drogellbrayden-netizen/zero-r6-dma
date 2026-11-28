@@ -165,7 +165,6 @@ namespace aimbot
                 if (!(byte4 & 0x04)) continue;
             }
 
-            c_actor* actor_ptr = reinterpret_cast<c_actor*>(snap.addr);
             // Use pre-cached bones from background thread — no extra DMA read.
             const bone_array_t& bones = snap.bones;
 
@@ -173,8 +172,8 @@ namespace aimbot
             vector2_t target_sp = {};
 
             if (cfg.bone_mode == 3) {
-                // Closest bone mode — iterate all bones
-                int idx = actor_ptr->get_closest_bone_idx(bones, cam, fov_px, cx, cy);
+                // Closest bone mode — static call; no c_actor instance needed.
+                int idx = c_actor::get_closest_bone_idx(bones, cam, fov_px, cx, cy);
                 if (idx < 0) continue;
                 target_sp = cam.get_screen_position(bones[idx].pos);
             } else {
