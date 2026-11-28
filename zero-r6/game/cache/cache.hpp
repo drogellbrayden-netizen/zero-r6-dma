@@ -157,6 +157,11 @@ private:
 
     // ---- Camera ----
     void update_camera();
+
+    // Per-instance timing/counter state.
+    // Stored as members (not static locals) so they reset correctly on stop()/start() cycles.
+    std::chrono::steady_clock::time_point m_gm_last{};
+    int m_gadget_tick = 0;
 };
 
 // ================================================================
@@ -164,8 +169,10 @@ private:
 // ================================================================
 
 inline void c_cache::start(int hz) {
-    m_running = true;
-    m_thread  = std::thread(&c_cache::loop, this, hz);
+    m_running     = true;
+    m_gm_last     = std::chrono::steady_clock::now();  // reset so GM refresh fires immediately
+    m_gadget_tick = 0;                                  // reset gadget throttle counter
+    m_thread      = std::thread(&c_cache::loop, this, hz);
 }
 
 inline void c_cache::stop() {
@@ -183,11 +190,11 @@ inline void c_cache::loop(int hz) {
     while (m_running) {
         auto t0 = clk::now();
 
-        // Re-check GameManager every second in case of reload
-        static auto gm_last = clk::now();
-        if (clk::now() - gm_last > std::chrono::seconds(1)) {
+        // Re-check GameManager every second in case of reload.
+        // Uses m_gm_last (instance member) so the timer resets properly on stop()/start().
+        if (clk::now() - m_gm_last > std::chrono::seconds(1)) {
             refresh_gamemanager();
-            gm_last = clk::now();
+            m_gm_last = clk::now();
         }
 
         if (gm_valid) {
@@ -409,10 +416,10 @@ inline void c_cache::update_entities() {
     // ---- Gadget update: throttled to ~10 Hz (every 6th tick at 60 Hz) ----
     // Gadgets are static once placed; reading them every frame wastes DMA budget.
     // On off-ticks we simply skip — the previous gadget snapshot stays in `gadgets`.
-    static int gadget_tick = 0;
-    const bool update_gads = (++gadget_tick >= 6);
+    // m_gadget_tick is an instance member (not static local) so it resets on stop()/start().
+    const bool update_gads = (++m_gadget_tick >= 6);
     if (update_gads) {
-        gadget_tick = 0;
+        m_gadget_tick = 0;
         for (const auto& s : new_actors)
             update_gadgets_for(s, new_gadgets);
     }

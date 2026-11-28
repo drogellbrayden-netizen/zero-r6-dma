@@ -57,7 +57,9 @@ bool c_overlay::find_or_create_overlay_window()
     // --- Try Discord overlay ---
     overlay_window = FindWindowA("Chrome_WidgetWin_1", "Discord Overlay");
     if (overlay_window) {
-        // Extend style so we render on top transparently
+        // Extend style so we render on top transparently.
+        // We do NOT own this window — cleanup() must not call DestroyWindow on it.
+        m_window_owned = false;
         LONG_PTR style = GetWindowLongPtrA(overlay_window, GWL_EXSTYLE);
         style |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
         SetWindowLongPtrA(overlay_window, GWL_EXSTYLE, style);
@@ -84,6 +86,7 @@ bool c_overlay::find_or_create_overlay_window()
         nullptr, nullptr, wc.hInstance, nullptr);
 
     if (!overlay_window) return false;
+    m_window_owned = true;  // we created it; cleanup() may safely destroy it
 
     // Transparent click-through; black = transparent key
     SetLayeredWindowAttributes(overlay_window, RGB(0,0,0), 0, LWA_COLORKEY);
@@ -402,5 +405,16 @@ void c_overlay::cleanup()
     if (device)        { device->Release();         device        = nullptr; }
     if (swap_chain)    { swap_chain->Release();     swap_chain    = nullptr; }
 
-    if (overlay_window) DestroyWindow(overlay_window);
+    // Only destroy + unregister the window class if WE created the window.
+    // When piggybacking on Discord's overlay, destroying that HWND is UB and
+    // crashes Discord.  Calling UnregisterClassA prevents "class already exists"
+    // errors if setup() is ever called again in the same process lifetime.
+    if (overlay_window) {
+        if (m_window_owned) {
+            DestroyWindow(overlay_window);
+            UnregisterClassA("solar_overlay", GetModuleHandleA(nullptr));
+        }
+        overlay_window  = nullptr;
+        m_window_owned  = false;
+    }
 }

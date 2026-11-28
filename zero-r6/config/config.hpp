@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <array>
+#include <algorithm>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include "../dependencies/imgui/imgui.h"   // ImU32, IM_COL32
@@ -15,11 +16,11 @@ struct color_t {
     color_t(float r, float g, float b, float a = 1.f) : r(r), g(g), b(b), a(a) {}
 
     ImU32 im() const {
-        return IM_COL32(
-            static_cast<int>(r * 255.f),
-            static_cast<int>(g * 255.f),
-            static_cast<int>(b * 255.f),
-            static_cast<int>(a * 255.f));
+        // Clamp each channel to [0,1] before conversion — JSON can deliver out-of-range
+        // values (hand-edited config, corrupted file) which would produce garbage or UB
+        // from out-of-range integers passed to IM_COL32.
+        auto cl = [](float v){ return static_cast<int>(std::clamp(v, 0.f, 1.f) * 255.f); };
+        return IM_COL32(cl(r), cl(g), cl(b), cl(a));
     }
 
     // ImGui::ColorEdit4 compatible float[4]
@@ -228,6 +229,20 @@ struct config_t {
             if (j.contains("visuals")) visuals = j["visuals"].get<cfg_visuals_t>();
             if (j.contains("aimbot"))  aimbot  = j["aimbot"].get<cfg_aimbot_t>();
             if (j.contains("gadgets")) gadgets = j["gadgets"].get<cfg_gadgets_t>();
+
+            // Post-load field validation — clamp all numeric fields to sane ranges so a
+            // hand-edited or corrupted config can never cause GetAsyncKeyState(0), division
+            // by zero in smooth_move, or wildly out-of-range ESP distances.
+            aimbot.fov        = std::clamp(aimbot.fov,       0.5f,  90.f);
+            aimbot.smooth     = std::clamp(aimbot.smooth,    1.f,   50.f);
+            aimbot.speed_x    = std::clamp(aimbot.speed_x,   0.1f,  5.f);
+            aimbot.speed_y    = std::clamp(aimbot.speed_y,   0.1f,  5.f);
+            aimbot.bone_mode  = std::clamp(aimbot.bone_mode, 0,     3);
+            if (aimbot.aimkey <= 0 || aimbot.aimkey > 254) aimbot.aimkey = 0x02;  // VK_RBUTTON
+
+            visuals.text_size = std::clamp(visuals.text_size, 8.f,  24.f);
+            visuals.max_dist  = std::clamp(visuals.max_dist,  10.f, 500.f);
+
             return true;
         } catch (...) { return false; }
     }

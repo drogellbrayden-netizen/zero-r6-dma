@@ -44,6 +44,10 @@ private:
     void apply_dark_theme();
 
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+    // True only when we created the overlay window ourselves (fallback path).
+    // False when piggybacking on Discord's window — we must NOT DestroyWindow that.
+    bool m_window_owned = false;
 };
 
 inline c_overlay g_overlay;
