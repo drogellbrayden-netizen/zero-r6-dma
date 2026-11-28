@@ -255,4 +255,4 @@ inline scan_result_t c_sigscan::run(
     return result;
 }
 
-inline c_sigscan g_sigscan;
+// Note: c_sigscan has only static methods; no global instance is needed.

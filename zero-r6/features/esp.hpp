@@ -256,12 +256,13 @@ namespace esp
 
     // ================================================================
     //  Text labels  (name / distance / weapon)
+    //  Uses pre-cached op_name and weapon_name from actor_snapshot_t —
+    //  zero DMA in render thread.
     // ================================================================
     static void draw_labels(ImDrawList* dl,
                              const actor_snapshot_t& snap,
                              const c_camera& cam,
-                             const vector3_t& cam_pos,
-                             c_actor* actor_ptr)
+                             const vector3_t& cam_pos)
     {
         const auto& cfg = g_cfg.visuals;
         if (!cfg.op_name && !cfg.distance && !cfg.weapon_name) return;
@@ -281,9 +282,8 @@ namespace esp
         ImFont* fnt = ImGui::GetFont();
         float   fsz = std::max(8.f, cfg.text_size);
 
-        if (cfg.op_name) {
-            std::string name = actor_ptr->get_op_name();
-            dl->AddText(fnt, fsz, { head_s.x, y - fsz }, tc, name.c_str());
+        if (cfg.op_name && !snap.op_name.empty()) {
+            dl->AddText(fnt, fsz, { head_s.x, y - fsz }, tc, snap.op_name.c_str());
             y -= fsz + 2.f;
         }
 
@@ -294,10 +294,9 @@ namespace esp
             y -= fsz + 2.f;
         }
 
-        if (cfg.weapon_name) {
-            std::string wname = actor_ptr->get_weapon_name();
-            if (!wname.empty())
-                dl->AddText(fnt, fsz, { head_s.x, y - fsz }, IM_COL32(180, 220, 255, 200), wname.c_str());
+        if (cfg.weapon_name && !snap.weapon_name.empty()) {
+            dl->AddText(fnt, fsz, { head_s.x, y - fsz }, IM_COL32(180, 220, 255, 200),
+                        snap.weapon_name.c_str());
         }
     }
 
@@ -426,9 +425,6 @@ namespace esp
 
             bool vis = is_visible(snap);
 
-            // Actor pointer for name/weapon reads
-            c_actor* actor_ptr = reinterpret_cast<c_actor*>(snap.addr);
-
             // Use pre-cached bones from background update thread.
             // No DMA read in render path — bones already in snap.
             const bone_array_t& bones = snap.bones;
@@ -438,7 +434,7 @@ namespace esp
             draw_head_dot  (dl, bones, cam, vis);
             draw_health_bar(dl, snap, cam);
             draw_snapline  (dl, snap, cam, vis, scr_w, scr_h);
-            draw_labels    (dl, snap, cam, cam_pos, actor_ptr);
+            draw_labels    (dl, snap, cam, cam_pos);  // uses cached op_name/weapon_name
         }
 
         // Gadget pass

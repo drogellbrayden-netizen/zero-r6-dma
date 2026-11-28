@@ -322,7 +322,7 @@ bool c_overlay::run()
             width  = nw; height = nh;
             SetWindowPos(overlay_window, nullptr,
                          0, 0, width, height,
-                         SWP_NOZORDER);
+                         SWP_NOZORDER | SWP_NOACTIVATE);
             rebuild_render_target();
         }
 

@@ -208,7 +208,7 @@ struct splash_t {
 static splash_t g_sp;
 
 static LRESULT CALLBACK sp_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+    // imgui_impl_win32.h declares ImGui_ImplWin32_WndProcHandler — no extern needed.
     ImGui_ImplWin32_WndProcHandler(h, m, w, l);
     if (m == WM_DESTROY) PostQuitMessage(0);
     return DefWindowProcW(h, m, w, l);
@@ -244,8 +244,12 @@ static bool splash_create() {
     sd.OutputWindow = g_sp.hwnd; sd.SampleDesc.Count = 1;
     sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
     D3D_FEATURE_LEVEL fl;
-    D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-        nullptr, 0, D3D11_SDK_VERSION, &sd, &g_sp.sc, &g_sp.dev, &fl, &g_sp.ctx);
+    HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE,
+        nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+        &sd, &g_sp.sc, &g_sp.dev, &fl, &g_sp.ctx);
+    if (FAILED(hr) || !g_sp.sc || !g_sp.dev || !g_sp.ctx) {
+        DestroyWindow(g_sp.hwnd); g_sp.hwnd = nullptr; return false;
+    }
 
     ID3D11Texture2D* bb = nullptr;
     g_sp.sc->GetBuffer(0, IID_PPV_ARGS(&bb));
@@ -492,7 +496,8 @@ static void set_progress(float p, const char* label, const char* sub = "", int m
 
 // Returns false if DLLs could not be found
 static bool run(std::string& out_error) {
-    srand((unsigned)GetTickCount64());
+    // Note: srand() is called inside splash_create() with GetTickCount64().
+    // No need to seed here — doing so would immediately overwrite that seed.
 
     if (!splash_create()) {
         // silent fallback — no splash, just resolve DLLs

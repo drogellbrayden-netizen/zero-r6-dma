@@ -97,6 +97,10 @@ struct actor_snapshot_t {
     // Bones cached by background thread each update cycle.
     // Render thread and aimbot use these — no extra DMA read per frame.
     bone_array_t bones      = {};
+    // Operator name and weapon string — resolved by background thread.
+    // Render thread reads these; zero DMA in render path.
+    std::string  op_name;
+    std::string  weapon_name;
 };
 
 struct gadget_snapshot_t {
@@ -295,16 +299,17 @@ inline void c_cache::update_entities() {
     driver.execute_scatter_read(scatter);
     driver.close_scatter_handle(scatter);
 
-    // ---- Layer 3: actor fields (position, bounds, bitfield, id, health) ----
+    // ---- Layer 3: actor fields (position, bounds, bitfield, id, health, weapon ptr) ----
     // Build snapshot buffers
     struct raw_t {
-        vector3_t pos       = {};
-        vector3_t bmin      = {};
-        vector3_t bmax      = {};
-        uint64_t  bitfield  = 0;
-        int32_t   id        = 0;
-        float     hp        = 0.f;
-        float     hp_max    = 0.f;
+        vector3_t pos            = {};
+        vector3_t bmin           = {};
+        vector3_t bmax           = {};
+        uint64_t  bitfield       = 0;
+        int32_t   id             = 0;
+        float     hp             = 0.f;
+        float     hp_max         = 0.f;
+        uint64_t  weapon_name_ptr= 0;  // pointer to weapon name string on target PC
     };
     std::vector<raw_t> raws(ent_count);
 
@@ -315,19 +320,21 @@ inline void c_cache::update_entities() {
         uint64_t a = ptrs[i];
         if (!decryption::valid_ptr(a)) continue;
         VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_POSITION,
-                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&raws[i].pos),    nullptr);
+                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&raws[i].pos),             nullptr);
         VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_BOUNDS_MIN,
-                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&raws[i].bmin),   nullptr);
+                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&raws[i].bmin),            nullptr);
         VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_BOUNDS_MAX,
-                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&raws[i].bmax),   nullptr);
+                                 sizeof(vector3_t), reinterpret_cast<PBYTE>(&raws[i].bmax),            nullptr);
         VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_BITFIELD,
-                                 sizeof(uint64_t),  reinterpret_cast<PBYTE>(&raws[i].bitfield),nullptr);
+                                 sizeof(uint64_t),  reinterpret_cast<PBYTE>(&raws[i].bitfield),        nullptr);
         VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_ID,
-                                 sizeof(int32_t),   reinterpret_cast<PBYTE>(&raws[i].id),      nullptr);
+                                 sizeof(int32_t),   reinterpret_cast<PBYTE>(&raws[i].id),              nullptr);
         VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_HEALTH_CUR,
-                                 sizeof(float),     reinterpret_cast<PBYTE>(&raws[i].hp),      nullptr);
+                                 sizeof(float),     reinterpret_cast<PBYTE>(&raws[i].hp),              nullptr);
         VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_HEALTH_MAX,
-                                 sizeof(float),     reinterpret_cast<PBYTE>(&raws[i].hp_max),  nullptr);
+                                 sizeof(float),     reinterpret_cast<PBYTE>(&raws[i].hp_max),          nullptr);
+        VMMDLL_Scatter_PrepareEx(scatter, a + offsets::ACTOR_WEAPON_NAME_PTR,
+                                 sizeof(uint64_t),  reinterpret_cast<PBYTE>(&raws[i].weapon_name_ptr), nullptr);
     }
     driver.execute_scatter_read(scatter);
     driver.close_scatter_handle(scatter);
@@ -354,6 +361,26 @@ inline void c_cache::update_entities() {
         snap.id         = r.id;
         snap.health     = r.hp;
         snap.health_max = r.hp_max > 0.f ? r.hp_max : 100.f;
+
+        // Operator name — pure map lookup from already-read id; zero DMA.
+        {
+            auto it = g_op_names.find(r.id);
+            snap.op_name = (it != g_op_names.end()) ? it->second
+                                                     : "Op#" + std::to_string(r.id);
+        }
+
+        // Weapon name — follow the name ptr (read in same scatter above).
+        // Resolved here in the background thread; render thread reads snap.weapon_name.
+        if (decryption::valid_ptr(r.weapon_name_ptr)) {
+            char wbuf[33] = {};
+            DWORD br = 0;
+            VMMDLL_MemReadEx(driver.vmm_handle, driver.process_id,
+                             r.weapon_name_ptr,
+                             reinterpret_cast<PBYTE>(wbuf), 32, &br,
+                             VMMDLL_FLAG_NOCACHE);
+            wbuf[32] = '\0';
+            snap.weapon_name = wbuf;
+        }
 
         new_actors.push_back(snap);
     }

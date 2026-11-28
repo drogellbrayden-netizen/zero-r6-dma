@@ -63,7 +63,8 @@ struct wiz_state_t {
 
     // probe thread
     std::thread          probe_thread;
-    std::atomic<bool>    probe_done{ false };
+    std::atomic<bool>    probe_done{   false };
+    std::atomic<bool>    probe_exited{ false };  // set by thread just before return
 
     // animation
     float t = 0.f;
@@ -108,7 +109,7 @@ static void wstars_draw(ImDrawList* dl, int W, int H, float t) {
 //  WndProc
 // ----------------------------------------------------------------
 static LRESULT CALLBACK wiz_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND,UINT,WPARAM,LPARAM);
+    // imgui_impl_win32.h declares ImGui_ImplWin32_WndProcHandler — no extern needed.
     ImGui_ImplWin32_WndProcHandler(h,m,w,l);
     if (m == WM_DESTROY) PostQuitMessage(0);
     return DefWindowProcW(h,m,w,l);
@@ -146,8 +147,12 @@ static bool wiz_create() {
     sd.OutputWindow=g_wiz.hwnd; sd.SampleDesc.Count=1;
     sd.Windowed=TRUE; sd.SwapEffect=DXGI_SWAP_EFFECT_DISCARD;
     D3D_FEATURE_LEVEL fl;
-    D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,
-        nullptr,0,D3D11_SDK_VERSION,&sd,&g_wiz.sc,&g_wiz.dev,&fl,&g_wiz.ctx);
+    HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE,
+        nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+        &sd, &g_wiz.sc, &g_wiz.dev, &fl, &g_wiz.ctx);
+    if (FAILED(hr) || !g_wiz.sc || !g_wiz.dev || !g_wiz.ctx) {
+        DestroyWindow(g_wiz.hwnd); g_wiz.hwnd = nullptr; return false;
+    }
 
     ID3D11Texture2D* bb=nullptr;
     g_wiz.sc->GetBuffer(0,IID_PPV_ARGS(&bb));
@@ -218,7 +223,8 @@ static void probe_thread_fn() {
     if (!driver.initialize()) {
         set(0, step_status::FAIL,
             OBF("MemProcFS init failed — check FPGA firmware and PCIe seating").c_str());
-        g_wiz.probe_done = true;
+        g_wiz.probe_done   = true;
+        g_wiz.probe_exited = true;
         return;
     }
     set(0, step_status::OK, OBF("FPGA device open — vmm.dll loaded").c_str());
@@ -236,7 +242,7 @@ static void probe_thread_fn() {
         set(1, step_status::RUNNING, buf);
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
-    if (g_wiz.probe_done) return;  // aborted by render thread
+    if (g_wiz.probe_done) { g_wiz.probe_exited = true; return; }  // aborted by render thread
     g_wiz.pid = driver.process_id;
     {
         char buf[64];
@@ -252,7 +258,7 @@ static void probe_thread_fn() {
         set(2, step_status::RUNNING, OBF("waiting for module to map...").c_str());
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
-    if (g_wiz.probe_done) return;  // aborted
+    if (g_wiz.probe_done) { g_wiz.probe_exited = true; return; }  // aborted
     g_wiz.mod_base = driver.process_base;
     {
         char buf[80];
@@ -309,6 +315,7 @@ static void probe_thread_fn() {
     g_wiz.current_step    = 4;
     g_wiz.load_enabled    = true;
     g_wiz.probe_done      = true;
+    g_wiz.probe_exited    = true;  // signal join can proceed
 }
 
 // ----------------------------------------------------------------
@@ -467,6 +474,8 @@ static void wiz_frame() {
 //  Destroy wizard window
 // ----------------------------------------------------------------
 static void wiz_destroy() {
+    // Ensure the probe thread isn't about to access DMA objects we're freeing.
+    g_wiz.probe_done = true;
     if (g_wiz.probe_thread.joinable()) g_wiz.probe_thread.detach();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
@@ -517,40 +526,33 @@ static bool run() {
     g_wiz.probe_thread = std::thread(probe_thread_fn);
 
     // render loop — exits when user clicks LOAD, aborts (ESC), or probe is done
+    ULONGLONG fail_tick = 0;  // non-static: reset each call to run()
     while (!g_wiz.user_clicked_load && !g_wiz.user_aborted) {
         wiz_frame();
 
         // If FPGA init failed there's nothing to wait for — let the user see
-        // the failure message then exit (they still need to press ESC or wait
-        // for the auto-abort below).
+        // the failure message then exit after 4 seconds.
         if (g_wiz.steps[0].status == step_status::FAIL) {
-            // Show failure UI for 4 seconds, then auto-abort.
-            static DWORD fail_tick = 0;
-            if (!fail_tick) fail_tick = GetTickCount();
-            if (GetTickCount() - fail_tick > 4000) {
+            if (!fail_tick) fail_tick = GetTickCount64();
+            if (GetTickCount64() - fail_tick > 4000ULL)
                 g_wiz.user_aborted = true;
-            }
         }
     }
 
-    // Signal infinite-wait loops inside the probe thread to exit, then wait
-    // for the thread to finish.  We already set probe_done=true above if the
-    // render loop exited normally; set it again here unconditionally so that
-    // any pending Sleep() in the thread wakes up and returns within ~1 second.
+    // Tell the probe thread to stop any infinite-wait loops and return cleanly.
+    // probe_exited is set by the thread just before it returns, allowing a
+    // precise join without polling joinable() (which never becomes false on its own).
     g_wiz.probe_done = true;
 
     if (g_wiz.probe_thread.joinable()) {
-        // Try to join with a 3-second timeout by spinning with tiny sleeps.
-        // std::thread has no timed join, so we poll a done-flag set at thread exit.
-        // The probe_done flag doubles as this signal (thread checks it before each loop).
-        // Worst case: sleep 3s then detach to avoid blocking main thread forever.
-        for (int i = 0; i < 300 && g_wiz.probe_thread.joinable(); ++i)
+        // Spin up to 3 s waiting for probe_exited (thread's last store before return).
+        for (int i = 0; i < 300 && !g_wiz.probe_exited.load(); ++i)
             Sleep(10);
 
-        if (g_wiz.probe_thread.joinable())
-            g_wiz.probe_thread.detach();  // last resort — thread still spinning in driver call
+        if (g_wiz.probe_exited.load())
+            g_wiz.probe_thread.join();   // thread finished cleanly — safe to join
         else
-            g_wiz.probe_thread.join();
+            g_wiz.probe_thread.detach(); // still blocked in a driver call; let it run out
     }
 
     wiz_destroy();
