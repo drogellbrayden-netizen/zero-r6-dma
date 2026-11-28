@@ -2,10 +2,8 @@
 #include "../features/esp.hpp"
 #include "../features/aimbot.hpp"
 #include "../render/menu.hpp"
-#include <dwmapi.h>
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
-#pragma comment(lib, "dwmapi.lib")
 
 // ================================================================
 //  WndProc
@@ -88,12 +86,17 @@ bool c_overlay::find_or_create_overlay_window()
     if (!overlay_window) return false;
     m_window_owned = true;  // we created it; cleanup() may safely destroy it
 
-    // Transparent click-through; black = transparent key
-    SetLayeredWindowAttributes(overlay_window, RGB(0,0,0), 0, LWA_COLORKEY);
-
-    // DWM: extend frame so we get true per-pixel alpha
-    MARGINS m = { -1, -1, -1, -1 };
-    DwmExtendFrameIntoClientArea(overlay_window, &m);
+    // DMA second-PC overlay: the game runs on the gaming PC and is captured via
+    // an HDMI capture card and displayed fullscreen on this machine.  The overlay
+    // window sits TOPMOST on top of the capture feed — WS_EX_TOPMOST is already
+    // set in CreateWindowExA above.
+    //
+    // Transparency via LWA_COLORKEY: every pixel we clear to pure black
+    // (the key colour) is punched out, letting the capture feed show through.
+    // We deliberately do NOT call DwmExtendFrameIntoClientArea here — DWM
+    // per-pixel alpha compositing fights with LWA_COLORKEY and prevents the
+    // key from firing, leaving a solid black background that covers the feed.
+    SetLayeredWindowAttributes(overlay_window, RGB(0, 0, 0), 0, LWA_COLORKEY);
 
     ShowWindow(overlay_window, SW_SHOW);
     UpdateWindow(overlay_window);
@@ -380,7 +383,12 @@ bool c_overlay::run()
 
         // ---- Present — Present(0,0) = no vsync, no flags ----
         ImGui::Render();
-        const float cc[4] = { 0.f, 0.f, 0.f, 0.f };
+        // Clear to opaque black — this is the LWA_COLORKEY key colour.
+        // Windows punches out every pixel that is exactly RGB(0,0,0), letting the
+        // HDMI capture feed underneath show through.  Alpha=1 keeps DX11 happy;
+        // the actual transparency is handled by the Win32 layered-window colorkey,
+        // not by per-pixel alpha (DwmExtendFrameIntoClientArea is intentionally absent).
+        const float cc[4] = { 0.f, 0.f, 0.f, 1.f };
         device_context->OMSetRenderTargets(1, &target_view, nullptr);
         device_context->ClearRenderTargetView(target_view, cc);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
